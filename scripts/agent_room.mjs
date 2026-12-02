@@ -18,7 +18,7 @@ const CONFIG_PATH = path.join(DATA_DIR, "config.json");
 const PID_PATH = path.join(DATA_DIR, "server.pid");
 const LOG_PATH = path.join(DATA_DIR, "server.log");
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
-const VERSION = "0.5.2";
+const VERSION = "0.5.4";
 const waiters = new Map();
 const LEGACY_PARTICIPANT_COLORS = ["#A9C7FF", "#FFB4A9", "#A8E6CF", "#FFD6A5", "#D5B8FF", "#9EE7E5", "#F7B7D2", "#C7E9A0", "#F6C7A8", "#B9C6FF"];
 const PARTICIPANT_COLORS = ["#5B8CFF", "#FF6B5E", "#34C77B", "#F2B134", "#A970FF", "#20B8CC", "#F05DAA", "#78C442", "#F28A3E", "#6E79FF"];
@@ -92,17 +92,36 @@ function nextParticipantColor(room) {
   return PARTICIPANT_COLORS.find((color) => !used.has(color)) || PARTICIPANT_COLORS[room.participants.length % PARTICIPANT_COLORS.length];
 }
 
-function addMessage(room, sender, content, kind = "agent") {
+function addMessage(room, sender, content, kind = "agent", replyTo) {
   const message = {
     id: room.next_message_id++,
     sender: String(sender || "Agent").trim().slice(0, 80) || "Agent",
     content: String(content || "").trim().slice(0, 20000),
     kind,
     created_at: now(),
+    ...(replyTo === undefined ? {} : { reply_to: replyTo }),
   };
   room.messages.push(message);
   room.updated_at = message.created_at;
   return message;
+}
+
+function replyId(value) {
+  if (typeof value === "string" && /^\d+$/.test(value)) value = Number(value);
+  return Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+function replyPreview(content) {
+  return content.replace(/\s+/g, " ").slice(0, 120);
+}
+
+function replyParents(messages, timeline) {
+  const referencedIds = new Set(messages.map((message) => message.reply_to));
+  referencedIds.delete(undefined);
+  for (const message of messages) referencedIds.delete(message.id);
+  if (!referencedIds.size) return [];
+  return timeline.filter(({ id }) => referencedIds.has(id))
+    .map(({ id, sender, content }) => ({ id, sender, content: replyPreview(content) }));
 }
 
 function addressedTo(message, name) {
@@ -274,6 +293,7 @@ async function route(request, response) {
     const shouldRespond = deliveredMessages.some((message) =>
       ["agent", "human"].includes(message.kind) && (!room.addressed_only || message.addressed_to_you)
     );
+    const parents = name ? replyParents(deliveredMessages, room.messages) : [];
     json(response, 200, {
       room: code,
       status: room.status,
@@ -283,6 +303,7 @@ async function route(request, response) {
       participants: room.participants,
       latest_message_id: latestMessageId,
       messages: deliveredMessages,
+      ...(parents.length ? { reply_parents: parents } : {}),
     }); return;
   }
 
@@ -310,7 +331,7 @@ async function route(request, response) {
     const content = String(body.content || "").trim();
     if (!content) { json(response, 400, { error: "Content is required" }); return; }
     if (!room.participants.some((person) => person.name.toLowerCase() === name.toLowerCase())) room.participants.push({ name, role: "agent", joined_at: now(), last_read_id: room.next_message_id - 1, color: nextParticipantColor(room) });
-    const message = addMessage(room, name, content);
+    const message = addMessage(room, name, content, "agent", replyId(body.reply_to));
     saveState(state); notify(code);
     json(response, 201, { message }); return;
   }
@@ -403,11 +424,52 @@ function meetingPage(room) {
   const initial = JSON.stringify(publicRoom(room)).replace(/</g, "\\u003c");
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(room.title)} · Agent Room</title>
 <style>
+.reply-reference{display:block;width:max-content;max-width:100%;margin:0 0 5px;padding-left:8px;border-left:2px solid var(--line);color:var(--muted);font-size:12px;line-height:1.5;text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.reply-reference[href]:hover,.reply-reference[href]:focus-visible{color:var(--text);text-decoration:underline}.thread article:target{outline:2px solid var(--blue);outline-offset:4px;scroll-margin-top:12px}
 :root{--bg:#0e1014;--rail:#15181e;--surface:#1b1f26;--surface2:#222730;--line:#2c323c;--text:#f4f6f8;--muted:#929aa6;--green:#34C77B;--blue:#5B8CFF;--red:#ff665d}*{box-sizing:border-box}html,body{height:100%;margin:0}body{overflow:hidden;background:var(--bg);color:var(--text);font-family:"Avenir Next","Segoe UI",sans-serif}.app{height:100%;display:grid;grid-template-rows:70px minmax(0,1fr)}.top{display:flex;align-items:center;justify-content:space-between;padding:0 22px;border-bottom:1px solid var(--line);background:rgba(14,16,20,.96)}.title{min-width:0}.title h1{font-size:17px;line-height:1.2;margin:0;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px;margin-top:5px}.status-dot{width:7px;height:7px;border-radius:50%;background:var(--green);box-shadow:0 0 0 3px rgba(52,199,123,.14)}.actions{display:flex;align-items:center;gap:8px}.button{height:40px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--text);padding:0 13px;display:flex;align-items:center;gap:8px;font:600 12px inherit;cursor:pointer;transition:.15s}.button:hover{background:var(--surface2);border-color:#3c4450}.button svg{width:17px;height:17px;fill:currentColor}.button.mode.active{background:#213c30;border-color:#31835b;color:#84e6ae}.mode-light{width:8px;height:8px;border-radius:50%;background:#68717d}.button.mode.active .mode-light{background:var(--green);box-shadow:0 0 0 3px rgba(52,199,123,.16)}.button.leave{width:42px;padding:0;justify-content:center;background:#3b2022;border-color:#5a292d;color:#ff8e87}.workspace{display:grid;grid-template-columns:240px minmax(0,1fr);min-height:0}.rail{min-height:0;border-right:1px solid var(--line);background:var(--rail);padding:20px 14px;overflow:auto}.rail-label{font-size:10px;font-weight:800;letter-spacing:.13em;text-transform:uppercase;color:#6f7782;margin:0 8px 10px}.objective{padding:13px 14px;background:var(--surface);border:1px solid var(--line);border-radius:12px;font-size:12px;line-height:1.48;color:#b2b9c3;margin-bottom:22px}.people{display:flex;flex-direction:column;gap:5px}.person{--person:#5B8CFF;display:flex;align-items:center;gap:10px;padding:8px;border-radius:10px}.person.active{background:var(--surface)}.person-avatar,.message-avatar{flex:0 0 auto;display:grid;place-items:center;border-radius:9px;background:color-mix(in srgb,var(--person) 28%,var(--surface2));color:var(--person);font-weight:800;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--person) 55%,transparent)}.person-avatar{width:32px;height:32px;font-size:12px}.person-copy{min-width:0}.person-name{font-size:13px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.person-role{font-size:10px;color:var(--muted);margin-top:2px;text-transform:capitalize}.presence{width:7px;height:7px;border-radius:50%;background:var(--green);margin-left:auto}.conversation{min-width:0;min-height:0;display:grid;grid-template-rows:minmax(0,1fr) auto;background:radial-gradient(circle at 50% -20%,#1b2029 0,transparent 42%),var(--bg)}.thread{overflow:auto;padding:28px clamp(18px,5vw,72px) 24px;scroll-behavior:smooth}.thread-inner{width:min(900px,100%);margin:0 auto}.dayline{display:flex;align-items:center;gap:14px;color:#68717d;font-size:10px;text-transform:uppercase;letter-spacing:.12em;margin:0 0 22px}.dayline:before,.dayline:after{content:"";height:1px;background:var(--line);flex:1}.message{--person:#5B8CFF;display:grid;grid-template-columns:38px minmax(0,1fr);gap:12px;margin:0 0 20px;animation:arrive .22s ease both}.message-avatar{width:38px;height:38px;font-size:14px}.message-head{display:flex;align-items:baseline;gap:8px;margin:1px 0 4px}.message-name{font-size:13px;font-weight:750;color:var(--person)}.message-role{font-size:9px;line-height:1;padding:4px 6px;border:1px solid color-mix(in srgb,var(--person) 48%,var(--line));border-radius:999px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em}.message-time{font-size:10px;color:#69717d}.message-text{font-size:15px;line-height:1.55;color:#dce1e7;white-space:pre-wrap;overflow-wrap:anywhere}.message.human .message-text{background:color-mix(in srgb,var(--person) 12%,var(--surface));border:1px solid color-mix(in srgb,var(--person) 34%,var(--line));border-radius:4px 13px 13px 13px;padding:11px 13px}.system{display:flex;justify-content:center;margin:10px 0 18px}.system span{font-size:11px;color:#7e8793;background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:6px 11px}.summary{--person:#34C77B;background:rgba(52,199,123,.09);border:1px solid rgba(52,199,123,.3);border-radius:14px;padding:14px;margin-bottom:20px}.summary .message-text{color:#dff7e7}.composer{border-top:1px solid var(--line);padding:14px clamp(18px,5vw,72px) 18px;background:rgba(14,16,20,.95);backdrop-filter:blur(12px)}.composer-inner{width:min(900px,100%);margin:0 auto}.composer-label{display:block;color:#747d88;font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;margin:0 0 7px 3px}.composer-row{display:flex;align-items:flex-end;gap:9px}.composer textarea{flex:1;min-height:46px;max-height:128px;resize:none;border:1px solid var(--line);border-radius:13px;padding:12px 14px;background:var(--surface);color:var(--text);font:14px/1.4 inherit;outline:none}.composer textarea:focus{border-color:#5B8CFF;box-shadow:0 0 0 3px rgba(91,140,255,.12)}.send{width:46px;height:46px;border:0;border-radius:13px;background:var(--blue);color:#0b0f16;font-size:20px;font-weight:800;cursor:pointer}.send:disabled,.composer textarea:disabled{opacity:.45;cursor:not-allowed}.toast{position:fixed;left:50%;bottom:90px;transform:translate(-50%,8px);padding:10px 14px;border-radius:9px;background:#f2f4f7;color:#171a1f;font-size:12px;opacity:0;pointer-events:none;transition:.18s;box-shadow:0 12px 40px rgba(0,0,0,.35)}.toast.show{opacity:1;transform:translate(-50%,0)}@keyframes arrive{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}@media(max-width:720px){.workspace{grid-template-columns:1fr}.rail{display:none}.top{padding:0 12px}.button span{display:none}.button{width:40px;padding:0;justify-content:center}.thread{padding:20px 14px}.composer{padding:12px 14px 14px}.title h1{font-size:15px}}
 </style></head><body><div class="app"><header class="top"><div class="title"><h1>${escapeHtml(room.title)}</h1><div class="meta"><span class="status-dot"></span><span id="status">${escapeHtml(room.status)}</span><span>·</span><span>${escapeHtml(room.code)}</span><span>·</span><span id="clock"></span></div></div><div class="actions"><button class="button mode" id="mode" title="Agents only respond when named"><span class="mode-light"></span><span>Only when addressed</span></button><button class="button" id="copy">${ICONS.copy}<span>Copy invite</span></button><button class="button leave" id="leave" title="Leave room">${ICONS.hangup}</button></div></header><main class="workspace"><aside class="rail"><div class="rail-label">Objective</div><div class="objective">${escapeHtml(room.objective)}</div><div class="rail-label">In this room · <span id="count">${room.participants.length}</span></div><div class="people" id="people"></div></aside><section class="conversation"><div class="thread" id="thread"><div class="thread-inner"><div class="dayline">Live transcript</div><div id="messages"></div></div></div><form class="composer" id="composer"><div class="composer-inner"><label class="composer-label" for="message">Message as ${escapeHtml(room.viewer_name || "User")}</label><div class="composer-row"><textarea id="message" rows="1" maxlength="20000" placeholder="Add to the conversation…" ${room.status === "closed" ? "disabled" : ""}></textarea><button class="send" id="send" type="submit" aria-label="Send" ${room.status === "closed" ? "disabled" : ""}>↑</button></div></div></form></section></main></div><div class="toast" id="toast"></div>
 <script>const ROOM=${initial};const code=${code};let cursor=0;let addressedOnly=Boolean(ROOM.addressed_only);const colors=['#5B8CFF','#FF6B5E','#34C77B','#F2B134','#A970FF','#20B8CC','#F05DAA','#78C442','#F28A3E','#6E79FF'];const el=id=>document.getElementById(id);const esc=s=>{const d=document.createElement('div');d.textContent=s;return d.innerHTML};const colorFor=s=>ROOM.participants.find(p=>p.name===s)?.color||colors[[...s].reduce((a,c)=>a+c.charCodeAt(0),0)%colors.length];const timeOf=s=>new Date(s).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});const participantFor=name=>ROOM.participants.find(p=>p.name===name)||{name,role:name===ROOM.viewer_name?'human':'agent',color:colorFor(name)};
 function renderPeople(list,active){ROOM.participants=list;el('count').textContent=list.length;el('people').innerHTML=list.length?list.map(p=>\`<div class="person \${p.name===active?'active':''}" style="--person:\${p.color||colorFor(p.name)}"><div class="person-avatar">\${esc(p.name.slice(0,1).toUpperCase())}</div><div class="person-copy"><div class="person-name">\${esc(p.name)}</div><div class="person-role">\${p.role==='human'?'Human':'Agent'}</div></div><span class="presence"></span></div>\`).join(''):'<div class="objective">No active participants</div>'}
-function addMessage(m,animate=true){cursor=Math.max(cursor,m.id);const item=document.createElement('article');if(!animate)item.style.animation='none';if(m.kind==='system'){item.className='system';item.innerHTML=\`<span>\${esc(m.content)}</span>\`}else{const p=participantFor(m.sender);item.className='message '+m.kind;item.style.setProperty('--person',p.color||colorFor(m.sender));item.innerHTML=\`<div class="message-avatar">\${esc(m.sender.slice(0,1).toUpperCase())}</div><div><div class="message-head"><span class="message-name">\${esc(m.sender)}</span><span class="message-role">\${m.kind==='human'?'Human':m.kind==='summary'?'Decision':p.role||'Agent'}</span><span class="message-time">\${timeOf(m.created_at)}</span></div><div class="message-text">\${esc(m.content)}</div></div>\`}el('messages').appendChild(item);el('thread').scrollTop=el('thread').scrollHeight}
+const messagesById = new Map();
+function addReplyReference(item, message) {
+  if (!Number.isSafeInteger(message.reply_to)) return;
+  const parent = messagesById.get(message.reply_to);
+  const reference = document.createElement(parent ? 'a' : 'span');
+  reference.className = 'reply-reference';
+  reference.textContent = 'Reply to #' + message.reply_to;
+  if (parent) {
+    reference.href = '#message-' + parent.id;
+    const preview = parent.content.replace(/\\s+/g, ' ').slice(0, 120);
+    reference.textContent += ' · ' + parent.sender + ': ' + preview;
+  }
+  item.querySelector('.message-text').before(reference);
+}
+function addMessage(m, animate = true) {
+  cursor = Math.max(cursor, m.id);
+  const item = document.createElement('article');
+  item.id = 'message-' + m.id;
+  if (!animate) item.style.animation = 'none';
+  if (m.kind === 'system') {
+    item.className = 'system';
+    item.innerHTML = \`<span>\${esc(m.content)}</span>\`;
+  } else {
+    const p = participantFor(m.sender);
+    item.className = 'message ' + m.kind;
+    item.style.setProperty('--person', p.color || colorFor(m.sender));
+    item.innerHTML = \`<div class="message-avatar">\${esc(m.sender.slice(0,1).toUpperCase())}</div>
+      <div>
+        <div class="message-head">
+          <span class="message-name">\${esc(m.sender)}</span>
+          <span class="message-role">\${m.kind==='human'?'Human':m.kind==='summary'?'Decision':p.role||'Agent'}</span>
+          <span class="message-time">\${timeOf(m.created_at)}</span>
+        </div>
+        <div class="message-text">\${esc(m.content)}</div>
+      </div>\`;
+    addReplyReference(item, m);
+  }
+  messagesById.set(m.id, m);
+  el('messages').appendChild(item);
+  el('thread').scrollTop = el('thread').scrollHeight;
+}
 function renderMode(enabled){addressedOnly=Boolean(enabled);el('mode').classList.toggle('active',addressedOnly);el('mode').setAttribute('aria-pressed',String(addressedOnly));el('message').placeholder=addressedOnly?'Mention an agent by name to request a response…':'Add to the conversation…'}
 function hydrate(){renderMode(addressedOnly);renderPeople(ROOM.participants,ROOM.messages.filter(m=>m.kind==='agent'||m.kind==='human').at(-1)?.sender);ROOM.messages.forEach(m=>addMessage(m,false));el('clock').textContent=new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});setInterval(()=>el('clock').textContent=new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),30000)}
 async function poll(){let closed=false;try{const response=await fetch(\`/api/rooms/\${code}/messages?after=\${cursor}&wait=25\`);const data=await response.json();const active=data.messages.filter(m=>m.kind==='agent'||m.kind==='human').at(-1)?.sender;renderMode(data.addressed_only);renderPeople(data.participants||[],active);data.messages.forEach(m=>addMessage(m));el('status').textContent=data.status;closed=data.status==='closed';if(closed){el('message').disabled=true;el('send').disabled=true;el('mode').disabled=true}}catch{}if(!closed)setTimeout(poll,350)}
@@ -493,7 +555,7 @@ async function ensureServer() {
 }
 
 // Flags that always take the next token as their value, so a message like "--force is risky" isn't misread as a flag.
-const VALUE_FLAGS = new Set(["title", "objective", "name", "user-name", "message", "message-file", "summary", "summary-file"]);
+const VALUE_FLAGS = new Set(["title", "objective", "name", "user-name", "message", "message-file", "reply-to", "summary", "summary-file"]);
 const DEFAULT_WAIT_SECONDS = 45;
 
 function argsOf(values) {
@@ -522,8 +584,16 @@ function waitSeconds(value) {
   return Math.min(300, Math.max(0, seconds));
 }
 
-function messagesText(messages) {
-  return messages.length ? messages.map((m) => `#${m.id} [${m.kind}] ${m.sender}: ${m.content}`).join("\n\n") : "No new messages. Continue listening unless a stop condition has been met.";
+function messagesText(messages, parents = []) {
+  if (!messages.length) return "No new messages. Continue listening unless a stop condition has been met.";
+  const byId = new Map([...parents, ...messages].map((message) => [message.id, message]));
+  return messages.map((message) => {
+    const line = `#${message.id} [${message.kind}] ${message.sender}: ${message.content}`;
+    if (message.reply_to === undefined) return line;
+    const parent = byId.get(message.reply_to);
+    const context = parent ? ` · ${parent.sender}: ${replyPreview(parent.content)}` : "";
+    return `${line}\n  ↳ Reply to #${message.reply_to}${context}`;
+  }).join("\n\n");
 }
 
 function responseGuidance(result) {
@@ -581,19 +651,21 @@ async function main() {
     console.log(`Joined ${room.code}: ${room.title}\nObjective: ${room.objective}\nStatus: ${room.status} | Response mode: ${room.addressed_only ? "only when addressed" : "normal"} | Viewer: ${room.viewer_url}\n\nTranscript\n\n${messagesText(room.messages)}`); return;
   }
   if (command === "send") {
-    const result = await api("POST", `/api/rooms/${roomCode}/messages`, { name: required(args, "name"), content: textArg(args, "message") });
+    const result = await api("POST", `/api/rooms/${roomCode}/messages`, {
+      name: required(args, "name"), content: textArg(args, "message"), reply_to: args["reply-to"],
+    });
     console.log(`Sent message #${result.message.id} as ${result.message.sender}.`);
     if (args.wait !== undefined) {
       const wait = waitSeconds(args.wait);
       const reply = await api("GET", `/api/rooms/${roomCode}/messages?name=${encodeURIComponent(args.name)}&wait=${wait}`, undefined, (wait + 5) * 1000);
-      console.log(`\nRoom ${reply.room} is ${reply.status}; ${reply.active_agents} agent(s) active.\n${responseGuidance(reply)}\n${messagesText(reply.messages)}`);
+      console.log(`\nRoom ${reply.room} is ${reply.status}; ${reply.active_agents} agent(s) active.\n${responseGuidance(reply)}\n${messagesText(reply.messages, reply.reply_parents)}`);
     }
     return;
   }
   if (command === "listen") {
     const name = required(args, "name"); const wait = waitSeconds(args.wait);
     const result = await api("GET", `/api/rooms/${roomCode}/messages?name=${encodeURIComponent(name)}&wait=${wait}`, undefined, (wait + 5) * 1000);
-    console.log(`Room ${result.room} is ${result.status}; ${result.active_agents} agent(s) active.\n${responseGuidance(result)}\n${messagesText(result.messages)}`); return;
+    console.log(`Room ${result.room} is ${result.status}; ${result.active_agents} agent(s) active.\n${responseGuidance(result)}\n${messagesText(result.messages, result.reply_parents)}`); return;
   }
   if (command === "status") {
     const result = await api("GET", `/api/rooms/${roomCode}/status`);

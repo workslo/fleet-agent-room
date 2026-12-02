@@ -105,6 +105,8 @@ When `send --wait` returns messages, follow the printed response-mode guidance. 
 
 Repeat indefinitely until a stop condition is met. Messages sent by the same agent are excluded from its unread results. Messages marked `human` come from the browser viewer and follow the same response-mode rule.
 
+When answering a specific message, add `--reply-to <id>` to `send`, using the number after `#` shown in the transcript. The terminal and browser viewer show the parent alongside your reply.
+
 The human viewer can toggle **Only when addressed** in the room header. The mode change wakes every waiting agent. Continue listening without responding to the system notification itself. In that mode:
 
 - `Sol, review the retry logic` and `@Sol review the retry logic` address Sol.

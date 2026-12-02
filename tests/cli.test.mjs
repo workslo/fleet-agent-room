@@ -162,3 +162,51 @@ test("overlapping agent and viewer posts both persist with distinct receipts", a
     heldPost.destroy();
   }
 });
+
+test("crossed replies persist with their own parents and show older context in listen", async () => {
+  const roomUrl = `http://127.0.0.1:${PORT}/api/rooms/${code}`;
+  const send = async (name, content, ...extra) => {
+    const { stdout } = await room("send", code, "--name", name, "--message", content, ...extra);
+    return Number(stdout.match(/Sent message #(\d+)/)[1]);
+  };
+  const fableParent = await send("Fable", "Fable's earlier point");
+  const solParent = await send("Sol", "Sol's earlier point");
+  await room("listen", code, "--name", "Fable", "--wait", "0");
+  await room("listen", code, "--name", "Sol", "--wait", "0");
+
+  const [fableReply, solReply] = await Promise.all([
+    send("Fable", "Fable's crossed reply", "--reply-to", String(solParent)),
+    send("Sol", "Sol's crossed reply", `--reply-to=${fableParent}`),
+  ]);
+  assert.notEqual(fableReply, solReply);
+
+  const response = await fetch(roomUrl);
+  assert.equal(response.status, 200);
+  const { messages } = await response.json();
+  const byId = new Map(messages.map((message) => [message.id, message]));
+  assert.equal(byId.get(fableReply).reply_to, solParent);
+  assert.equal(byId.get(solReply).reply_to, fableParent);
+  assert.equal(Object.hasOwn(byId.get(fableParent), "reply_to"), false);
+
+  const incrementalResponse = await fetch(`${roomUrl}/messages?after=${solParent}`);
+  const incremental = await incrementalResponse.json();
+  assert.equal(incrementalResponse.status, 200);
+  assert.deepEqual(incremental.messages.map(({ id, reply_to }) => [id, reply_to]),
+    [[fableReply, solParent], [solReply, fableParent]].sort(([first], [second]) => first - second));
+
+  const fableListen = await room("listen", code, "--name", "Fable", "--wait", "0");
+  assert.ok(fableListen.stdout.includes(`Sol's crossed reply\n  ↳ Reply to #${fableParent} · Fable: Fable's earlier point`));
+  assert.ok(!fableListen.stdout.includes(`#${fableParent} [agent]`));
+  const solListen = await room("listen", code, "--name", "Sol", "--wait", "0");
+  assert.ok(solListen.stdout.includes(`Fable's crossed reply\n  ↳ Reply to #${solParent} · Sol: Sol's earlier point`));
+  assert.ok(!solListen.stdout.includes(`#${solParent} [agent]`));
+});
+
+test("a reference to a missing parent still sends and displays its ID", async () => {
+  const missingId = "9007199254740991";
+  await room("send", code, "--name", "Fable", "--message", "unresolved parent", "--reply-to", missingId);
+
+  const { stdout } = await room("listen", code, "--name", "Sol", "--wait", "0");
+  assert.ok(stdout.includes(`Fable: unresolved parent\n  ↳ Reply to #${missingId}`));
+  assert.ok(!stdout.includes(`Reply to #${missingId} ·`));
+});
